@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<title>1133096-FinalTerm</title>
+<style>
+body{
+    margin:0;
+    height:100vh;
+    display:flex;
+    justify-content:center;
+    align-items:center;
+    background:#2c3e50;
+    color:#ecf0f1;
+    font-family:"Microsoft JhengHei",sans-serif;
+}
+.game{
+    background:rgba(0,0,0,.65);
+    padding:20px;
+    border-radius:16px;
+    text-align:center;
+}
+canvas{
+    background:#DCB35C;
+    border-radius:6px;
+    cursor:crosshair;
+}
+.status{margin:10px;font-size:18px}
+button{
+    padding:6px 16px;
+    margin:4px;
+    border:none;
+    border-radius:20px;
+    background:#3498db;
+    color:white;
+    cursor:pointer;
+}
+.pass{background:#e67e22}
+</style>
+</head>
+
+<body>
+<div class="game">
+    <h2>九路圍棋</h2>
+    <div id="status" class="status">黑棋先手</div>
+    <canvas id="board" width="450" height="450"></canvas><br>
+    <button class="pass" onclick="game.pass()">讓子</button>
+    <button onclick="newGame()">重新開始</button>
+</div>
+
+<script>
+const SIZE=9;
+const BOARD=450;
+const GRID=BOARD/(SIZE+1);
+const OFFSET=GRID;
+const END=OFFSET+(SIZE-1)*GRID;
+
+class GoGame{
+constructor(){
+    this.canvas=document.getElementById("board");
+    this.ctx=this.canvas.getContext("2d");
+    this.canvas.onclick=e=>this.handleClick(e);
+    this.canvas.onmousemove=e=>this.handleHover(e);
+    this.canvas.onmouseleave=()=>{this.hoverGroup=null;this.draw();}
+    this.reset();
+}
+
+reset(){
+    this.board=Array.from({length:SIZE},()=>Array(SIZE).fill(0));
+    this.current=1;
+    this.passes=0;
+    this.gameOver=false;
+    this.lastMove=null;
+    this.capturedPreview=[];
+    this.hoverGroup=null;
+    this.draw();
+    this.updateStatus();
+}
+
+updateStatus(message=""){
+    const status=document.getElementById("status");
+    if(this.gameOver) status.innerText="遊戲結束";
+    else status.innerText=(this.current===1?"黑棋回合":"白棋(AI)回合")+message;
+}
+
+draw(){
+    const c=this.ctx;
+    c.clearRect(0,0,BOARD,BOARD);
+
+    // grid
+    c.strokeStyle="#000";
+    for(let i=0;i<SIZE;i++){
+        c.beginPath();
+        c.moveTo(OFFSET,OFFSET+i*GRID);
+        c.lineTo(END,OFFSET+i*GRID);
+        c.stroke();
+
+        c.beginPath();
+        c.moveTo(OFFSET+i*GRID,OFFSET);
+        c.lineTo(OFFSET+i*GRID,END);
+        c.stroke();
+    }
+
+    // stones
+    for(let r=0;r<SIZE;r++)
+        for(let c2=0;c2<SIZE;c2++)
+            if(this.board[r][c2]!==0)
+                this.drawStone(r,c2,this.board[r][c2]);
+
+    // last move
+    if(this.lastMove){
+        const {r,c}=this.lastMove;
+        this.ctx.fillStyle="red";
+        this.ctx.beginPath();
+        this.ctx.arc(OFFSET+c*GRID,OFFSET+r*GRID,4,0,Math.PI*2);
+        this.ctx.fill();
+    }
+
+    // 叫吃警告 (單氣)
+    for(let r=0;r<SIZE;r++)for(let c2=0;c2<SIZE;c2++){
+        if(this.board[r][c2]!==0){
+            const g=this.getGroup(r,c2);
+            if(g.liberties===1){
+                g.stones.forEach(s=>{
+                    const x=OFFSET+s.c*GRID, y=OFFSET+s.r*GRID;
+                    this.ctx.strokeStyle="gold";
+                    this.ctx.lineWidth=2;
+                    this.ctx.beginPath();
+                    this.ctx.arc(x,y,GRID*0.42,0,Math.PI*2);
+                    this.ctx.stroke();
+                });
+            }
+        }
+    }
+
+    // captured preview
+    this.capturedPreview.forEach(s=>{
+        const x=OFFSET+s.c*GRID,y=OFFSET+s.r*GRID;
+        this.ctx.strokeStyle="red";
+        this.ctx.lineWidth=3;
+        this.ctx.beginPath();
+        this.ctx.arc(x,y,GRID*0.48,0,Math.PI*2);
+        this.ctx.stroke();
+    });
+
+    // hover liberties
+    if(this.hoverGroup){
+        this.ctx.fillStyle="rgba(0,255,0,.3)";
+        this.hoverGroup.stones.forEach(s=>{
+            [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr,dc])=>{
+                const nr=s.r+dr,nc=s.c+dc;
+                if(this.isOnBoard(nr,nc)&&this.board[nr][nc]===0){
+                    const x=OFFSET+nc*GRID,y=OFFSET+nr*GRID;
+                    this.ctx.beginPath();
+                    this.ctx.arc(x,y,GRID*0.15,0,Math.PI*2);
+                    this.ctx.fill();
+                }
+            });
+        });
+    }
+}
+
+drawStone(r,c,p){
+    const x=OFFSET+c*GRID,y=OFFSET+r*GRID;
+    const rad=GRID*0.45;
+    const g=this.ctx.createRadialGradient(x-rad/3,y-rad/3,rad/5,x,y,rad);
+    if(p===1){g.addColorStop(0,"#555");g.addColorStop(1,"#000");}
+    else{g.addColorStop(0,"#fff");g.addColorStop(1,"#ccc");}
+    this.ctx.fillStyle=g;
+    this.ctx.beginPath();
+    this.ctx.arc(x,y,rad,0,Math.PI*2);
+    this.ctx.fill();
+}
+
+handleClick(e){
+    if(this.gameOver||this.current!==1)return;
+    const rct=this.canvas.getBoundingClientRect();
+    const fx=(e.clientX-rct.left-OFFSET)/GRID;
+    const fy=(e.clientY-rct.top-OFFSET)/GRID;
+    const c=Math.round(fx),r=Math.round(fy);
+    if(Math.abs(fx-c)>0.4||Math.abs(fy-r)>0.4)return;
+    if(this.isValidMove(r,c,1)){
+        this.playMove(r,c,1);
+        setTimeout(()=>this.aiMove(),300);
+    }
+}
+
+handleHover(e){
+    const rct=this.canvas.getBoundingClientRect();
+    const fx=(e.clientX-rct.left-OFFSET)/GRID;
+    const fy=(e.clientY-rct.top-OFFSET)/GRID;
+    const c=Math.round(fx),r=Math.round(fy);
+    if(this.isOnBoard(r,c)&&this.board[r][c]!==0)
+        this.hoverGroup=this.getGroup(r,c);
+    else this.hoverGroup=null;
+    this.draw();
+}
+
+playMove(r,c,p){
+    this.board[r][c]=p;
+    this.lastMove={r,c};
+    this.passes=0;
+
+    const captured=this.capture(r,c,-p); // 返回被吃棋數量
+    if(captured>0) this.updateStatus(`，提子 ${captured} 子!`);
+
+    this.current=-p;
+    this.draw();
+    this.updateStatus();
+}
+
+aiMove(){
+    if(this.gameOver||this.current!==-1)return;
+    let best=null,bestScore=-1e9;
+    for(let r=0;r<SIZE;r++)for(let c=0;c<SIZE;c++){
+        if(!this.isValidMove(r,c,-1))continue;
+        const s=this.evaluateMove(r,c,-1);
+        if(s>bestScore){bestScore=s;best={r,c};}
+    }
+    best?this.playMove(best.r,best.c,-1):this.pass();
+}
+
+evaluateMove(r,c,p){
+    const center=(SIZE-1)/2;
+    let score=-(Math.abs(r-center)+Math.abs(c-center));
+    this.board[r][c]=p;
+    const g=this.getGroup(r,c);
+    if(g.liberties===1)score-=100;
+    score+=g.liberties*2;
+    this.board[r][c]=0;
+    return score;
+}
+
+pass(){
+    this.passes++;
+    if(this.passes>=2){this.gameOver=true;this.updateStatus("，雙方連續讓子!"); return;}
+    this.current=-this.current;
+    this.updateStatus();
+    if(this.current===-1)setTimeout(()=>this.aiMove(),300);
+}
+
+capture(r,c,p){
+    let capturedCount=0;
+    [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr,dc])=>{
+        const nr=r+dr,nc=c+dc;
+        if(this.isOnBoard(nr,nc)&&this.board[nr][nc]===p){
+            if(this.getGroup(nr,nc).liberties===0){
+                capturedCount+=this.removeGroup(nr,nc);
+            }
+        }
+    });
+    return capturedCount;
+}
+
+removeGroup(r,c){
+    const g=this.getGroup(r,c);
+    this.capturedPreview=g.stones.map(s=>({...s}));
+    setTimeout(()=>{
+        g.stones.forEach(s=>this.board[s.r][s.c]=0);
+        this.capturedPreview=[];
+        this.draw();
+    },200);
+    return g.stones.length;
+}
+
+getGroup(r,c){
+    const color=this.board[r][c];
+    const stack=[{r,c}],vis=new Set();
+    const stones=[];let liberties=0;
+    while(stack.length){
+        const {r,c}=stack.pop();
+        const k=r+","+c;
+        if(vis.has(k))continue;
+        vis.add(k);stones.push({r,c});
+        [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr,dc])=>{
+            const nr=r+dr,nc=c+dc;
+            if(!this.isOnBoard(nr,nc))return;
+            if(this.board[nr][nc]===0)liberties++;
+            else if(this.board[nr][nc]===color)stack.push({r:nr,c:nc});
+        });
+    }
+    return{stones,liberties};
+}
+
+isValidMove(r,c,p){
+    if(!this.isOnBoard(r,c)||this.board[r][c]!==0)return false;
+    const removed=[];
+    this.board[r][c]=p;
+    [[1,0],[-1,0],[0,1],[0,-1]].forEach(([dr,dc])=>{
+        const nr=r+dr,nc=c+dc;
+        if(this.isOnBoard(nr,nc)&&this.board[nr][nc]===-p){
+            const g=this.getGroup(nr,nc);
+            if(g.liberties===0){
+                g.stones.forEach(s=>{
+                    removed.push(s);
+                    this.board[s.r][s.c]=0;
+                });
+            }
+        }
+    });
+    const ok=this.getGroup(r,c).liberties>0;
+    this.board[r][c]=0;
+    removed.forEach(s=>this.board[s.r][s.c]=-p);
+    return ok;
+}
+
+isOnBoard(r,c){return r>=0&&r<SIZE&&c>=0&&c<SIZE;}
+}
+
+let game;
+function newGame(){game=new GoGame();}
+newGame();
+</script>
+</body>
+</html>
